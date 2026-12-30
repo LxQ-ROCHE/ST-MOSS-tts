@@ -54,6 +54,7 @@
     let audioEl = null;
     let activeAbort = null;
     let activeState = { status: 'idle', cacheKey: '', text: '', btn: null, previewUrl: '' };
+    let lastPlayed = { rawText: '', text: '', voiceId: '', btn: null };
     let selectionTimer = null;
     let currentSelectedText = '';
     let scanTimer = null;
@@ -379,7 +380,16 @@
         return blob;
     }
 
-    async function playText(rawText, { btn = null, voiceId = '' } = {}) {
+    function syncInlineRerollForBtn(btn, isCached) {
+        if (!btn || !btn.isConnected) return;
+        const group = btn.closest('.moss-tts-group');
+        const rerollBtn = group?.querySelector('.moss-tts-reroll-btn');
+        if (rerollBtn) {
+            rerollBtn.hidden = !isCached;
+        }
+    }
+
+    async function playText(rawText, { btn = null, voiceId = '', forceRefresh = false } = {}) {
         const s = getSettings();
         const text = normalizeForSpeech(rawText);
         if (!text) {
@@ -389,8 +399,9 @@
         const useVoiceId = String(voiceId || s.voiceId || '').trim();
         const cacheKey = buildCacheKey(text, useVoiceId);
 
-        // 若正在播/合成同一条，则切换为停止/取消
-        if ((activeState.status === 'playing' || activeState.status === 'loading')
+        // 若正在播/合成同一条且非重roll，则切换为停止/取消
+        if (!forceRefresh
+            && (activeState.status === 'playing' || activeState.status === 'loading')
             && activeState.cacheKey === cacheKey
             && activeState.btn === btn) {
             stopPlayback();
@@ -407,9 +418,10 @@
         }
 
         stopPlayback();
+        lastPlayed = { rawText: String(rawText ?? ''), text, voiceId: useVoiceId, btn };
 
         const a = getAudioElement();
-        let audioUrl = cacheGet(cacheKey);
+        let audioUrl = forceRefresh ? null : cacheGet(cacheKey);
         if (!audioUrl) {
             const controller = new AbortController();
             activeAbort = controller;
@@ -421,12 +433,19 @@
                 if (activeAbort !== controller) return;
                 audioUrl = cacheSet(cacheKey, blob);
                 updateCacheStats();
-                if (btn) btn.classList.add('is-cached');
+                if (btn) {
+                    btn.classList.add('is-cached');
+                    syncInlineRerollForBtn(btn, true);
+                }
+                refreshButtonCachedStates();
+                if (forceRefresh) {
+                    notify('success', '已重新生成配音');
+                }
             } catch (err) {
                 if (err?.name === 'AbortError') return;
                 if (activeAbort === controller) activeAbort = null;
                 setButtonVisual(btn, 'error');
-                notify('error', `配音失败：${err?.message || err}`);
+                notify('error', `${forceRefresh ? '重新生成失败' : '配音失败'}：${err?.message || err}`);
                 activeState = { status: 'idle', cacheKey: '', text: '', btn: null, previewUrl: '' };
                 refreshQuickPillStatus();
                 return;
@@ -435,6 +454,7 @@
             }
         } else if (btn) {
             btn.classList.add('is-cached');
+            syncInlineRerollForBtn(btn, true);
         }
 
         activeState = { status: 'playing', cacheKey, text, btn, previewUrl: '' };
@@ -616,21 +636,38 @@
 
     function createInlineButton(text) {
         const s = getSettings();
+        const group = document.createElement('span');
+        group.className = 'moss-tts-group';
+
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'moss-tts-btn';
         btn.dataset.mossText = text;
         btn.setAttribute('aria-label', '播放这段对话配音');
-        if (s.voiceId && audioCache.has(buildCacheKey(normalizeForSpeech(text), s.voiceId))) {
-            btn.classList.add('is-cached');
-        }
+        const isCached = Boolean(s.voiceId && audioCache.has(buildCacheKey(normalizeForSpeech(text), s.voiceId)));
+        if (isCached) btn.classList.add('is-cached');
         setButtonVisual(btn, 'idle');
         btn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
             playText(btn.dataset.mossText, { btn });
         });
-        return btn;
+
+        const rerollBtn = document.createElement('button');
+        rerollBtn.type = 'button';
+        rerollBtn.className = 'moss-tts-reroll-btn';
+        rerollBtn.textContent = '↻';
+        rerollBtn.title = '重新生成这段配音（忽略缓存，会重新调用 API）';
+        rerollBtn.setAttribute('aria-label', '重新生成配音');
+        rerollBtn.hidden = !isCached;
+        rerollBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            playText(btn.dataset.mossText, { btn, forceRefresh: true });
+        });
+
+        group.append(btn, rerollBtn);
+        return group;
     }
 
     function shouldSkipNode(node) {
@@ -655,11 +692,11 @@
         const mesText = mesEl.querySelector('.mes_text');
         if (!mesText) return;
 
-        // 清理旧按钮并合并拆分过的文本节点
-        const oldBtns = mesText.querySelectorAll('.moss-tts-btn');
-        if (oldBtns.length) {
+        // 清理旧按钮组并合并拆分过的文本节点
+        const oldItems = mesText.querySelectorAll('.moss-tts-group, .moss-tts-btn, .moss-tts-reroll-btn');
+        if (oldItems.length) {
             const parents = new Set();
-            oldBtns.forEach(b => {
+            oldItems.forEach(b => {
                 if (b.parentElement) parents.add(b.parentElement);
                 b.remove();
             });
@@ -763,6 +800,7 @@
             const text = normalizeForSpeech(btn.dataset.mossText || '');
             const isCached = Boolean(s.voiceId && text && audioCache.has(buildCacheKey(text, s.voiceId)));
             btn.classList.toggle('is-cached', isCached);
+            syncInlineRerollForBtn(btn, isCached);
             if (!btn.classList.contains('is-playing')
                 && !btn.classList.contains('is-loading')
                 && !btn.classList.contains('is-error')) {
@@ -773,6 +811,17 @@
 
     // ==================== C: 划词悬浮配音条 ====================
 
+    function refreshSelectionRerollState() {
+        const bar = document.getElementById(SELECTION_BAR_ID);
+        if (!bar) return;
+        const rerollBtn = bar.querySelector('.moss-tts-sel-reroll');
+        const selVoice = bar.querySelector('.moss-tts-sel-voice');
+        if (!rerollBtn) return;
+        const clean = normalizeForSpeech(currentSelectedText);
+        const vid = String(selVoice?.value || getSettings().voiceId || '').trim();
+        rerollBtn.hidden = !(clean && vid && audioCache.has(buildCacheKey(clean, vid)));
+    }
+
     function ensureSelectionBar() {
         let bar = document.getElementById(SELECTION_BAR_ID);
         if (bar) return bar;
@@ -782,11 +831,13 @@
         bar.hidden = true;
         bar.innerHTML = `
             <button type="button" class="moss-tts-sel-play" title="配音所选文本">🔊 配音</button>
+            <button type="button" class="moss-tts-sel-reroll" hidden title="忽略缓存重新生成配音（会重新调用 API）">↻ 重roll</button>
             <select class="moss-tts-sel-voice" title="切换配音音色"></select>
         `;
         document.body.appendChild(bar);
 
         const playBtn = bar.querySelector('.moss-tts-sel-play');
+        const rerollBtn = bar.querySelector('.moss-tts-sel-reroll');
         const selVoice = bar.querySelector('.moss-tts-sel-voice');
 
         const preventBlur = (e) => {
@@ -804,9 +855,19 @@
             hideSelectionBar();
         });
 
+        rerollBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const text = currentSelectedText;
+            if (!text) return;
+            playText(text, { voiceId: selVoice.value || getSettings().voiceId, forceRefresh: true });
+            hideSelectionBar();
+        });
+
         selVoice.addEventListener('change', () => {
             const opt = selVoice.selectedOptions?.[0];
             setActiveVoice(selVoice.value, opt?.dataset?.name || '');
+            refreshSelectionRerollState();
         });
 
         return bar;
@@ -850,6 +911,7 @@
         currentSelectedText = text;
         const bar = ensureSelectionBar();
         refreshVoiceSelectElement(bar.querySelector('.moss-tts-sel-voice'));
+        refreshSelectionRerollState();
         bar.hidden = false;
 
         // 定位并防越界（适配手机与桌面）
@@ -889,6 +951,7 @@
                     <span>切换 MOSS 音色</span>
                     <button type="button" class="menu_button moss-tts-btn-sm moss-tts-pop-refresh" title="从 MOSS 拉取最新音色列表">刷新列表</button>
                 </div>
+                <button type="button" class="menu_button moss-tts-btn-sm moss-tts-pop-reroll" hidden title="重新生成上一句配音（忽略缓存）">↻ 重roll 上一句</button>
                 <div class="moss-tts-pop-list"></div>
                 <div class="moss-tts-row">
                     <input type="text" class="text_pole moss-tts-pop-id" placeholder="直接粘贴 voice_id" />
@@ -907,6 +970,7 @@
         const pop = wrap.querySelector('.moss-tts-quick-popover');
         const stopBtn = wrap.querySelector('.moss-tts-quick-stop');
         const refreshBtn = wrap.querySelector('.moss-tts-pop-refresh');
+        const popRerollBtn = wrap.querySelector('.moss-tts-pop-reroll');
         const idInput = wrap.querySelector('.moss-tts-pop-id');
         const applyBtn = wrap.querySelector('.moss-tts-pop-apply');
 
@@ -979,6 +1043,17 @@
             loadVoices({ append: false });
         });
 
+        popRerollBtn.addEventListener('click', () => {
+            if (!lastPlayed.rawText) return;
+            const liveBtn = lastPlayed.btn && lastPlayed.btn.isConnected ? lastPlayed.btn : null;
+            pop.hidden = true;
+            playText(lastPlayed.rawText, {
+                btn: liveBtn,
+                voiceId: lastPlayed.voiceId || getSettings().voiceId,
+                forceRefresh: true,
+            });
+        });
+
         applyBtn.addEventListener('click', () => {
             const v = idInput.value.trim();
             if (!v) return;
@@ -1029,6 +1104,17 @@
         const icon = wrap.querySelector('.moss-tts-quick-icon');
         const label = wrap.querySelector('.moss-tts-quick-label');
         const stopBtn = wrap.querySelector('.moss-tts-quick-stop');
+        const popRerollBtn = wrap.querySelector('.moss-tts-pop-reroll');
+        if (popRerollBtn) {
+            if (lastPlayed.text) {
+                popRerollBtn.hidden = false;
+                const snippet = lastPlayed.text.length > 14 ? `${lastPlayed.text.slice(0, 14)}…` : lastPlayed.text;
+                popRerollBtn.textContent = `↻ 重roll 上一句（${snippet}）`;
+                popRerollBtn.title = `忽略缓存重新生成：${lastPlayed.text}`;
+            } else {
+                popRerollBtn.hidden = true;
+            }
+        }
 
         const isBusy = activeState.status === 'playing' || activeState.status === 'loading' || activeState.status === 'preview';
         pill.classList.toggle('is-playing', isBusy);
