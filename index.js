@@ -26,7 +26,8 @@
         minLength: 1,
         stripOuterQuotes: true,
         showQuickPill: true,
-        quickPillPos: null, // { left, top } | null
+        quickPillPos: null, // 桌面端位置 { left, top } | null
+        quickPillPosMobile: null, // 手机端位置 { left, top } | null
         voiceSource: 'all', // 'all' | 'private' | 'public'
         voiceFilterLang: 'zh-CN', // 'zh-CN' | '' | 'ja-JP' | 'en-US'
         favoriteVoices: [], // [{ id, name, visibility }]
@@ -822,6 +823,143 @@
         rerollBtn.hidden = !(clean && vid && audioCache.has(buildCacheKey(clean, vid)));
     }
 
+    function isMobileViewport() {
+        try {
+            const w = window.visualViewport?.width || window.innerWidth;
+            return w <= 768 || (window.matchMedia('(pointer: coarse)').matches && w <= 950);
+        } catch {
+            return window.innerWidth <= 768;
+        }
+    }
+
+    function getViewportRect() {
+        const vv = window.visualViewport;
+        if (vv && vv.width > 0 && vv.height > 0) {
+            return {
+                left: vv.offsetLeft || 0,
+                top: vv.offsetTop || 0,
+                width: vv.width,
+                height: vv.height,
+            };
+        }
+        return {
+            left: 0,
+            top: 0,
+            width: window.innerWidth || document.documentElement.clientWidth || 360,
+            height: window.innerHeight || document.documentElement.clientHeight || 640,
+        };
+    }
+
+    function getSelectionBoundingRect(range) {
+        try {
+            const rect = range.getBoundingClientRect();
+            if (rect && (rect.width > 0 || rect.height > 0)) return rect;
+            const rects = Array.from(range.getClientRects?.() || []).filter(r => r.width > 0 || r.height > 0);
+            if (!rects.length) return null;
+            let left = rects[0].left;
+            let top = rects[0].top;
+            let right = rects[0].right;
+            let bottom = rects[0].bottom;
+            for (let i = 1; i < rects.length; i++) {
+                left = Math.min(left, rects[i].left);
+                top = Math.min(top, rects[i].top);
+                right = Math.max(right, rects[i].right);
+                bottom = Math.max(bottom, rects[i].bottom);
+            }
+            return { left, top, right, bottom, width: right - left, height: bottom - top };
+        } catch {
+            return null;
+        }
+    }
+
+    function isSelectionInsideChatText(sel, range) {
+        const toEl = (n) => (n ? (n.nodeType === Node.ELEMENT_NODE ? n : n.parentElement) : null);
+        const candidates = [
+            toEl(range?.commonAncestorContainer),
+            toEl(range?.startContainer),
+            toEl(range?.endContainer),
+            toEl(sel?.anchorNode),
+            toEl(sel?.focusNode),
+        ].filter(Boolean);
+
+        // 若任一端落在输入框或插件本身浮条中，则不弹出
+        if (candidates.some(el => el.closest('input, textarea, .moss-tts-selection-bar, .moss-tts-quick-wrap'))) {
+            return false;
+        }
+        return candidates.some(el => el.closest('#chat .mes_text'));
+    }
+
+    function getMobileBottomDockOffset(vp, extraPx = 0) {
+        const sendForm = document.getElementById('send_form');
+        if (sendForm) {
+            const r = sendForm.getBoundingClientRect();
+            if (r.height > 0 && r.top > vp.top + 120 && r.top < vp.top + vp.height + 10) {
+                return `${Math.max(12, Math.round(vp.top + vp.height - r.top + 10 + extraPx))}px`;
+            }
+        }
+        return `calc(${92 + extraPx}px + env(safe-area-inset-bottom, 0px))`;
+    }
+
+    function positionQuickPopover(pill, pop) {
+        if (!pill || !pop || pop.hidden) return;
+        const vp = getViewportRect();
+        const pr = pill.getBoundingClientRect();
+        const margin = 8;
+        const popW = Math.min(290, Math.max(220, vp.width - margin * 2));
+        pop.style.width = `${Math.round(popW)}px`;
+
+        const popH = Math.min(pop.scrollHeight || 260, 360, vp.height - margin * 2);
+        let left = pr.right - popW;
+        left = Math.max(vp.left + margin, Math.min(vp.left + vp.width - popW - margin, left));
+
+        let top = pr.top - popH - 8;
+        if (top < vp.top + margin) {
+            top = pr.bottom + 8;
+        }
+        if (top + popH > vp.top + vp.height - margin) {
+            top = Math.max(vp.top + margin, vp.top + vp.height - popH - margin);
+        }
+        pop.style.left = `${Math.round(left)}px`;
+        pop.style.top = `${Math.round(top)}px`;
+        pop.style.right = 'auto';
+        pop.style.bottom = 'auto';
+    }
+
+    function applyQuickPillPosition(wrap) {
+        if (!wrap) return;
+        const s = getSettings();
+        const mobile = isMobileViewport();
+        const pos = mobile ? s.quickPillPosMobile : s.quickPillPos;
+        const vp = getViewportRect();
+        const pill = wrap.querySelector('.moss-tts-quick-pill');
+        const pop = wrap.querySelector('.moss-tts-quick-popover');
+
+        if (!pos || !Number.isFinite(pos.left) || !Number.isFinite(pos.top)) {
+            wrap.style.left = 'auto';
+            wrap.style.top = 'auto';
+            wrap.style.right = mobile ? '10px' : '18px';
+            if (mobile) {
+                wrap.style.bottom = getMobileBottomDockOffset(vp);
+            } else {
+                wrap.style.bottom = '88px';
+            }
+            if (pop && !pop.hidden) positionQuickPopover(pill, pop);
+            return;
+        }
+
+        wrap.style.right = 'auto';
+        wrap.style.bottom = 'auto';
+        const rect = (pill || wrap).getBoundingClientRect();
+        const pw = rect.width > 20 ? rect.width : 116;
+        const ph = rect.height > 20 ? rect.height : 34;
+        const margin = 8;
+        const clampedLeft = Math.max(vp.left + margin, Math.min(vp.left + vp.width - pw - margin, pos.left));
+        const clampedTop = Math.max(vp.top + margin, Math.min(vp.top + vp.height - ph - margin, pos.top));
+        wrap.style.left = `${Math.round(clampedLeft)}px`;
+        wrap.style.top = `${Math.round(clampedTop)}px`;
+        if (pop && !pop.hidden) positionQuickPopover(pill, pop);
+    }
+
     function ensureSelectionBar() {
         let bar = document.getElementById(SELECTION_BAR_ID);
         if (bar) return bar;
@@ -843,8 +981,17 @@
         const preventBlur = (e) => {
             if (e.target === selVoice) return;
             e.preventDefault();
+            e.stopPropagation();
         };
         bar.addEventListener('mousedown', preventBlur);
+        bar.addEventListener('pointerdown', (e) => {
+            if (e.target === selVoice) return;
+            e.stopPropagation();
+            if (e.pointerType !== 'touch') e.preventDefault();
+        });
+        bar.addEventListener('touchstart', (e) => {
+            e.stopPropagation();
+        }, { passive: true });
 
         playBtn.addEventListener('click', (e) => {
             e.preventDefault();
@@ -879,6 +1026,13 @@
     }
 
     function handleSelectionUpdate() {
+        const existingBar = document.getElementById(SELECTION_BAR_ID);
+        if (existingBar && !existingBar.hidden) {
+            const selVoice = existingBar.querySelector('.moss-tts-sel-voice');
+            if (selVoice && document.activeElement === selVoice) {
+                return;
+            }
+        }
         const s = getSettings();
         if (!s.enabled || !s.enableSelectionButton) {
             hideSelectionBar();
@@ -895,35 +1049,45 @@
             return;
         }
         const range = sel.getRangeAt(0);
-        const container = range.commonAncestorContainer;
-        const el = container.nodeType === Node.ELEMENT_NODE ? container : container.parentElement;
-        if (!el || !el.closest('#chat .mes_text') || el.closest('input, textarea, .moss-tts-selection-bar')) {
+        if (!isSelectionInsideChatText(sel, range)) {
             hideSelectionBar();
             return;
         }
 
-        const rect = range.getBoundingClientRect();
-        if (!rect || (rect.width === 0 && rect.height === 0)) {
-            hideSelectionBar();
-            return;
-        }
-
+        const vp = getViewportRect();
         currentSelectedText = text;
         const bar = ensureSelectionBar();
         refreshVoiceSelectElement(bar.querySelector('.moss-tts-sel-voice'));
         refreshSelectionRerollState();
+
+        const mobile = isMobileViewport();
+        bar.classList.toggle('is-mobile-dock', mobile);
         bar.hidden = false;
 
-        // 定位并防越界（适配手机与桌面）
+        if (mobile) {
+            // 手机端 Chrome 自带「复制/分享」悬浮条常在选区正上方、拖拽手柄在正下方；
+            // 固定停靠在输入栏正上方、居中显示，彻底避开系统工具栏与选区手柄
+            bar.style.top = 'auto';
+            bar.style.left = '50%';
+            bar.style.transform = 'translateX(-50%)';
+            bar.style.bottom = getMobileBottomDockOffset(vp, 48);
+            return;
+        }
+
+        const rect = getSelectionBoundingRect(range);
+        if (!rect) {
+            hideSelectionBar();
+            return;
+        }
+        bar.style.transform = 'none';
+        bar.style.bottom = 'auto';
         const bw = bar.offsetWidth || 200;
         const bh = bar.offsetHeight || 38;
-        const vw = window.innerWidth;
-        const vh = window.innerHeight;
         let left = rect.left + rect.width / 2 - bw / 2;
-        left = Math.max(8, Math.min(vw - bw - 8, left));
+        left = Math.max(vp.left + 8, Math.min(vp.left + vp.width - bw - 8, left));
         let top = rect.top - bh - 10;
-        if (top < 8) {
-            top = Math.min(vh - bh - 8, rect.bottom + 10);
+        if (top < vp.top + 8) {
+            top = Math.min(vp.top + vp.height - bh - 8, rect.bottom + 10);
         }
         bar.style.left = `${Math.round(left)}px`;
         bar.style.top = `${Math.round(top)}px`;
@@ -974,14 +1138,8 @@
         const idInput = wrap.querySelector('.moss-tts-pop-id');
         const applyBtn = wrap.querySelector('.moss-tts-pop-apply');
 
-        // 恢复位置
-        const pos = getSettings().quickPillPos;
-        if (pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)) {
-            wrap.style.right = 'auto';
-            wrap.style.bottom = 'auto';
-            wrap.style.left = `${Math.max(6, Math.min(window.innerWidth - 90, pos.left))}px`;
-            wrap.style.top = `${Math.max(6, Math.min(window.innerHeight - 44, pos.top))}px`;
-        }
+        // 恢复位置（桌面端与手机端分开存储，并用真实可视区钳制）
+        applyQuickPillPosition(wrap);
 
         // 拖动逻辑
         let dragging = false;
@@ -996,7 +1154,7 @@
             moved = false;
             startX = e.clientX;
             startY = e.clientY;
-            const r = wrap.getBoundingClientRect();
+            const r = pill.getBoundingClientRect();
             originLeft = r.left;
             originTop = r.top;
             pill.setPointerCapture?.(e.pointerId);
@@ -1005,22 +1163,29 @@
             if (!dragging) return;
             const dx = e.clientX - startX;
             const dy = e.clientY - startY;
-            if (!moved && Math.hypot(dx, dy) < 5) return;
+            if (!moved && Math.hypot(dx, dy) < 6) return;
             moved = true;
-            const r = wrap.getBoundingClientRect();
-            const newLeft = Math.max(6, Math.min(window.innerWidth - r.width - 6, originLeft + dx));
-            const newTop = Math.max(6, Math.min(window.innerHeight - r.height - 6, originTop + dy));
+            const vp = getViewportRect();
+            const r = pill.getBoundingClientRect();
+            const newLeft = Math.max(vp.left + 8, Math.min(vp.left + vp.width - r.width - 8, originLeft + dx));
+            const newTop = Math.max(vp.top + 8, Math.min(vp.top + vp.height - r.height - 8, originTop + dy));
             wrap.style.right = 'auto';
             wrap.style.bottom = 'auto';
             wrap.style.left = `${Math.round(newLeft)}px`;
             wrap.style.top = `${Math.round(newTop)}px`;
+            if (!pop.hidden) positionQuickPopover(pill, pop);
         });
         const finishDrag = () => {
             if (!dragging) return;
             dragging = false;
             if (moved) {
-                const r = wrap.getBoundingClientRect();
-                getSettings().quickPillPos = { left: Math.round(r.left), top: Math.round(r.top) };
+                const r = pill.getBoundingClientRect();
+                const posObj = { left: Math.round(r.left), top: Math.round(r.top) };
+                if (isMobileViewport()) {
+                    getSettings().quickPillPosMobile = posObj;
+                } else {
+                    getSettings().quickPillPos = posObj;
+                }
                 saveSettings();
             } else {
                 const nextHidden = !pop.hidden;
@@ -1028,6 +1193,7 @@
                 if (!nextHidden) {
                     idInput.value = getSettings().voiceId || '';
                     renderQuickPopoverList();
+                    positionQuickPopover(pill, pop);
                 }
             }
         };
@@ -1062,12 +1228,14 @@
             notify('success', `已切换音色 ID：${v}`);
         });
 
-        // 点外部收起弹窗
-        document.addEventListener('mousedown', (e) => {
+        // 点外部收起弹窗（同时兼容桌面与触摸）
+        const closeIfOutside = (e) => {
             if (!pop.hidden && !wrap.contains(e.target)) {
                 pop.hidden = true;
             }
-        });
+        };
+        document.addEventListener('pointerdown', closeIfOutside);
+        document.addEventListener('mousedown', closeIfOutside);
 
         return wrap;
     }
@@ -1128,6 +1296,9 @@
         } else {
             icon.textContent = '🎤';
             label.textContent = getDisplayVoiceName(s.voiceId);
+        }
+        if (!wrap.hidden) {
+            requestAnimationFrame(() => applyQuickPillPosition(wrap));
         }
     }
 
@@ -1452,6 +1623,7 @@
                         <div class="moss-tts-row">
                             <button type="button" id="moss_tts_clear_cache" class="menu_button moss-tts-btn-sm">清除音频缓存</button>
                             <button type="button" id="moss_tts_rescan" class="menu_button moss-tts-btn-sm">重新扫描按钮</button>
+                            <button type="button" id="moss_tts_reset_pill" class="menu_button moss-tts-btn-sm">重置悬浮窗位置</button>
                         </div>
                         <div id="moss_tts_cache_stats" class="moss-tts-tip"></div>
                         <div class="moss-tts-tip">提示：API Key 仅保存在酒馆本地扩展设置中；同一句在同一音色下只合成一次，重复点击直接播缓存不扣费。</div>
@@ -1545,6 +1717,17 @@
             scanAllMessages();
             notify('info', '已重新扫描当前对话的引号按钮。');
         });
+        drawer.querySelector('#moss_tts_reset_pill').addEventListener('click', () => {
+            s.quickPillPos = null;
+            s.quickPillPosMobile = null;
+            s.showQuickPill = true;
+            const toggle = drawer.querySelector('#moss_tts_quick_pill_toggle');
+            if (toggle) toggle.checked = true;
+            saveSettings();
+            refreshQuickPillStatus();
+            applyQuickPillPosition(ensureQuickPill());
+            notify('info', '已重置悬浮窗位置到默认角落。');
+        });
 
         updateCacheStats();
         refreshAllVoiceUI();
@@ -1580,46 +1763,65 @@
             }
         }
 
-        // 划词监听（桌面 mouseup + 手机 selectionchange）
+        // 划词监听（桌面 mouseup + 手机 selectionchange / touchend）
         document.addEventListener('mouseup', () => scheduleSelectionCheck(60));
-        document.addEventListener('touchend', () => scheduleSelectionCheck(260));
-        document.addEventListener('selectionchange', () => scheduleSelectionCheck(240));
+        document.addEventListener('touchend', () => scheduleSelectionCheck(260), { passive: true });
+        document.addEventListener('pointerup', (e) => {
+            if (e.pointerType === 'touch') scheduleSelectionCheck(260);
+        }, { passive: true });
+        document.addEventListener('selectionchange', () => scheduleSelectionCheck(220));
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
                 hideSelectionBar();
                 stopPlayback();
             }
         });
-        window.addEventListener('scroll', hideSelectionBar, { passive: true });
-        document.getElementById('chat')?.addEventListener('scroll', hideSelectionBar, { passive: true });
-        window.addEventListener('resize', () => {
-            hideSelectionBar();
-            const wrap = document.getElementById(QUICK_WRAP_ID);
-            if (!wrap || wrap.hidden) return;
-            const pos = getSettings().quickPillPos;
-            if (pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)) {
-                const r = wrap.getBoundingClientRect();
-                wrap.style.left = `${Math.max(6, Math.min(window.innerWidth - r.width - 6, pos.left))}px`;
-                wrap.style.top = `${Math.max(6, Math.min(window.innerHeight - r.height - 6, pos.top))}px`;
+        const onScrollAdjust = () => {
+            if (isMobileViewport()) {
+                // 手机端拖动选字手柄容易触发微小滚动：重新校验而非立刻隐藏
+                scheduleSelectionCheck(160);
+            } else {
+                hideSelectionBar();
             }
-        }, { passive: true });
+        };
+        window.addEventListener('scroll', onScrollAdjust, { passive: true });
+        document.getElementById('chat')?.addEventListener('scroll', onScrollAdjust, { passive: true });
+        const onViewportChange = () => {
+            const wrap = document.getElementById(QUICK_WRAP_ID);
+            if (wrap && !wrap.hidden) applyQuickPillPosition(wrap);
+            if (isMobileViewport()) {
+                scheduleSelectionCheck(120);
+            } else {
+                hideSelectionBar();
+            }
+        };
+        window.addEventListener('resize', onViewportChange, { passive: true });
+        window.addEventListener('orientationchange', onViewportChange, { passive: true });
+        window.visualViewport?.addEventListener('resize', onViewportChange, { passive: true });
+        window.visualViewport?.addEventListener('scroll', onViewportChange, { passive: true });
     }
 
     function bootstrap(retries = 0) {
         const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
         if (!host || !getCtx()) {
-            if (retries < 40) {
+            if (retries < 60) {
                 setTimeout(() => bootstrap(retries + 1), 250);
+            } else {
+                console.warn('[MOSS-TTS] 未检测到 SillyTavern 扩展容器或上下文，初始化中止');
             }
             return;
         }
-        getSettings();
-        initSettingsDrawer();
-        ensureQuickPill();
-        refreshQuickPillStatus();
-        bindEvents();
-        scheduleScanAll(400);
-        console.log('%c[MOSS-TTS]', 'color:#e18a24;font-weight:bold', 'MOSS 引号配音插件已加载');
+        try {
+            getSettings();
+            initSettingsDrawer();
+            ensureQuickPill();
+            refreshQuickPillStatus();
+            bindEvents();
+            scheduleScanAll(400);
+            console.log('%c[MOSS-TTS]', 'color:#e18a24;font-weight:bold', 'MOSS 引号配音插件已加载');
+        } catch (err) {
+            console.error('[MOSS-TTS] 初始化失败:', err);
+        }
     }
 
     if (document.readyState === 'loading') {
