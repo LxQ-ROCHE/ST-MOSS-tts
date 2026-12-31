@@ -889,15 +889,23 @@
         return candidates.some(el => el.closest('#chat .mes_text'));
     }
 
-    function getMobileBottomDockOffset(vp, extraPx = 0) {
+    function getMobileBottomAnchorY(vp) {
+        let anchorY = vp.top + vp.height - 82;
         const sendForm = document.getElementById('send_form');
         if (sendForm) {
             const r = sendForm.getBoundingClientRect();
             if (r.height > 0 && r.top > vp.top + 120 && r.top < vp.top + vp.height + 10) {
-                return `${Math.max(12, Math.round(vp.top + vp.height - r.top + 10 + extraPx))}px`;
+                anchorY = r.top;
             }
         }
-        return `calc(${92 + extraPx}px + env(safe-area-inset-bottom, 0px))`;
+        const qrBar = document.getElementById('qr--bar');
+        if (qrBar) {
+            const qr = qrBar.getBoundingClientRect();
+            if (qr.height > 0 && qr.height < 140 && qr.top > vp.top + 120 && qr.bottom <= anchorY + 12 && qr.top < anchorY) {
+                anchorY = qr.top;
+            }
+        }
+        return anchorY;
     }
 
     function positionQuickPopover(pill, pop) {
@@ -934,27 +942,29 @@
         const pill = wrap.querySelector('.moss-tts-quick-pill');
         const pop = wrap.querySelector('.moss-tts-quick-popover');
 
-        if (!pos || !Number.isFinite(pos.left) || !Number.isFinite(pos.top)) {
-            wrap.style.left = 'auto';
-            wrap.style.top = 'auto';
-            wrap.style.right = mobile ? '10px' : '18px';
-            if (mobile) {
-                wrap.style.bottom = getMobileBottomDockOffset(vp);
-            } else {
-                wrap.style.bottom = '88px';
-            }
-            if (pop && !pop.hidden) positionQuickPopover(pill, pop);
-            return;
-        }
-
+        // SillyTavern 给 <html> 加了 transform/perspective 且 mobile 下 html 高度可能为 0，
+        // 不能使用 bottom 定位（否则会飞出屏幕上方），一律用显式 left/top 像素坐标定位
         wrap.style.right = 'auto';
         wrap.style.bottom = 'auto';
+
         const rect = (pill || wrap).getBoundingClientRect();
         const pw = rect.width > 20 ? rect.width : 116;
         const ph = rect.height > 20 ? rect.height : 34;
-        const margin = 8;
-        const clampedLeft = Math.max(vp.left + margin, Math.min(vp.left + vp.width - pw - margin, pos.left));
-        const clampedTop = Math.max(vp.top + margin, Math.min(vp.top + vp.height - ph - margin, pos.top));
+        const margin = mobile ? 10 : 18;
+
+        let targetLeft;
+        let targetTop;
+        if (!pos || !Number.isFinite(pos.left) || !Number.isFinite(pos.top)) {
+            const anchorY = getMobileBottomAnchorY(vp);
+            targetLeft = vp.left + vp.width - pw - margin;
+            targetTop = anchorY - ph - 12;
+        } else {
+            targetLeft = pos.left;
+            targetTop = pos.top;
+        }
+
+        const clampedLeft = Math.max(vp.left + 8, Math.min(vp.left + vp.width - pw - 8, targetLeft));
+        const clampedTop = Math.max(vp.top + 8, Math.min(vp.top + vp.height - ph - 8, targetTop));
         wrap.style.left = `${Math.round(clampedLeft)}px`;
         wrap.style.top = `${Math.round(clampedTop)}px`;
         if (pop && !pop.hidden) positionQuickPopover(pill, pop);
@@ -1066,11 +1076,17 @@
 
         if (mobile) {
             // 手机端 Chrome 自带「复制/分享」悬浮条常在选区正上方、拖拽手柄在正下方；
-            // 固定停靠在输入栏正上方、居中显示，彻底避开系统工具栏与选区手柄
-            bar.style.top = 'auto';
-            bar.style.left = '50%';
-            bar.style.transform = 'translateX(-50%)';
-            bar.style.bottom = getMobileBottomDockOffset(vp, 48);
+            // 一律用显式 left/top 像素坐标居中停靠在输入栏/胶囊上方（避免 html height:0 导致 bottom 飞出屏幕）
+            bar.style.right = 'auto';
+            bar.style.bottom = 'auto';
+            bar.style.transform = 'none';
+            const bw = bar.offsetWidth || 220;
+            const bh = bar.offsetHeight || 46;
+            const anchorY = getMobileBottomAnchorY(vp);
+            const left = Math.max(vp.left + 8, Math.min(vp.left + vp.width - bw - 8, vp.left + (vp.width - bw) / 2));
+            const top = Math.max(vp.top + 8, Math.min(vp.top + vp.height - bh - 8, anchorY - bh - 56));
+            bar.style.left = `${Math.round(left)}px`;
+            bar.style.top = `${Math.round(top)}px`;
             return;
         }
 
@@ -1818,6 +1834,24 @@
             refreshQuickPillStatus();
             bindEvents();
             scheduleScanAll(400);
+            // 监听底部输入栏尺寸变化（例如快捷回复栏延迟加载或输入框多行增高）
+            const sendForm = document.getElementById('send_form');
+            if (sendForm && typeof ResizeObserver === 'function') {
+                const ro = new ResizeObserver(() => {
+                    const wrap = document.getElementById(QUICK_WRAP_ID);
+                    if (wrap && !wrap.hidden) applyQuickPillPosition(wrap);
+                });
+                ro.observe(sendForm);
+            }
+            // 等输入栏与快捷回复栏布局完成后再校准一次悬浮胶囊位置
+            setTimeout(() => {
+                const wrap = document.getElementById(QUICK_WRAP_ID);
+                if (wrap && !wrap.hidden) applyQuickPillPosition(wrap);
+            }, 600);
+            setTimeout(() => {
+                const wrap = document.getElementById(QUICK_WRAP_ID);
+                if (wrap && !wrap.hidden) applyQuickPillPosition(wrap);
+            }, 1800);
             console.log('%c[MOSS-TTS]', 'color:#e18a24;font-weight:bold', 'MOSS 引号配音插件已加载');
         } catch (err) {
             console.error('[MOSS-TTS] 初始化失败:', err);

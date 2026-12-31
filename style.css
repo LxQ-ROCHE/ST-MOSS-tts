@@ -157,16 +157,20 @@
 }
 
 .moss-tts-selection-bar.is-mobile-dock {
-    padding: 7px 10px;
-    gap: 8px;
+    padding: 6px 8px;
+    gap: 6px;
     border-radius: 12px;
     max-width: calc(100vw - 16px);
+    box-sizing: border-box;
 }
 
 .moss-tts-selection-bar.is-mobile-dock .moss-tts-sel-play,
 .moss-tts-selection-bar.is-mobile-dock .moss-tts-sel-reroll,
 .moss-tts-selection-bar.is-mobile-dock .moss-tts-sel-voice {
-    min-height: 34px;
+    height: 34px;
+    box-sizing: border-box;
+    margin: 0;
+    flex-shrink: 0;
 }
 
 .moss-tts-selection-bar[hidden] {
@@ -202,12 +206,12 @@
     font-size: 12px;
 }
 
-/* 右下角可拖动快捷音色胶囊 & 弹出菜单 */
+/* 右下角可拖动快捷音色胶囊 & 弹出菜单（一律由 JS 以 left/top 定位，规避酒馆 html height:0 问题） */
 .moss-tts-quick-wrap {
     position: fixed;
     z-index: 99980;
-    right: 18px;
-    bottom: 88px;
+    left: 10px;
+    top: 70%;
     width: max-content;
     display: flex;
     flex-direction: column;
@@ -568,9 +572,5 @@
         min-width: 22px;
         height: 22px;
         font-size: 13px;
-    }
-    .moss-tts-quick-wrap {
-        right: 10px;
-        bottom: calc(92px + env(safe-area-inset-bottom, 0px));
     }
 }
